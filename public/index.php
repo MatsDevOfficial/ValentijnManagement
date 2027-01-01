@@ -55,22 +55,50 @@ try {
                 flash('success', 'Je bent uitgelogd.');
                 redirect('index.php?view=login');
 
+            case 'seller_register':
+                $token = (string) ($_POST['token'] ?? '');
+                $backTo = 'index.php?view=register&token=' . rawurlencode($token);
+                $password = (string) ($_POST['password'] ?? '');
+                $confirm = (string) ($_POST['password_confirm'] ?? '');
+                if ($password !== $confirm) {
+                    throw new ValidationException('De twee wachtwoorden komen niet overeen.');
+                }
+                InvitationRepository::register(
+                    $token,
+                    (string) ($_POST['first_name'] ?? ''),
+                    (string) ($_POST['last_name'] ?? ''),
+                    (string) ($_POST['class_name'] ?? ''),
+                    $password
+                );
+                flash('success', 'Je aanvraag is verstuurd. Een beheerder moet je account eerst goedkeuren.');
+                redirect('index.php?view=login');
+
             case 'card_create':
                 $user = Auth::require_user();
                 $backTo = 'index.php?view=entry';
                 $product = (string) ($_POST['product'] ?? '');
                 $recipient = (string) ($_POST['recipient'] ?? '');
                 $sender = (string) ($_POST['sender'] ?? '');
+                $recipientClass = (string) ($_POST['recipient_class'] ?? '');
                 $message = (string) ($_POST['message'] ?? '');
                 $anonymous = ($_POST['anonymous'] ?? '') === '1';
                 // Bewaar nooit de afzender in de sessie of bij een foutmelding.
                 $_SESSION['old'] = [
                     'product' => in_array($product, ['roos', 'lolly'], true) ? $product : 'roos',
                     'recipient' => mb_substr($recipient, 0, 100),
+                    'recipient_class' => mb_substr($recipientClass, 0, 60),
                     'message' => mb_substr($message, 0, 500),
                     'anonymous' => $anonymous,
                 ];
-                CardRepository::create((int) $user['id'], $product, $recipient, $sender, $message, $anonymous);
+                CardRepository::create(
+                    (int) $user['id'],
+                    $product,
+                    $recipient,
+                    $sender,
+                    $message,
+                    $anonymous,
+                    $recipientClass
+                );
                 clear_old();
                 flash('success', 'Kaartje ingevoerd. De afzender is niet opgeslagen en wordt niet meer getoond.');
                 redirect('index.php?view=entry');
@@ -89,15 +117,25 @@ try {
                 }
                 $product = (string) ($_POST['product'] ?? '');
                 $recipient = (string) ($_POST['recipient'] ?? '');
+                $recipientClass = (string) ($_POST['recipient_class'] ?? '');
                 $message = (string) ($_POST['message'] ?? '');
                 $anonymous = ($_POST['anonymous'] ?? '') === '1';
                 $_SESSION['old_edit'] = [
                     'product' => in_array($product, ['roos', 'lolly'], true) ? $product : 'roos',
                     'recipient' => mb_substr($recipient, 0, 100),
+                    'recipient_class' => mb_substr($recipientClass, 0, 60),
                     'message' => mb_substr($message, 0, 500),
                     'anonymous' => $anonymous,
                 ];
-                CardRepository::update((int) $user['id'], $cardId, $product, $recipient, $message, $anonymous);
+                CardRepository::update(
+                    (int) $user['id'],
+                    $cardId,
+                    $product,
+                    $recipient,
+                    $recipientClass,
+                    $message,
+                    $anonymous
+                );
                 clear_old('old_edit');
                 flash('success', 'Kaartje bijgewerkt.');
                 redirect('index.php?view=overview');
@@ -166,9 +204,43 @@ try {
                     (string) ($_POST['first_name'] ?? ''),
                     (string) ($_POST['last_name'] ?? ''),
                     (string) ($_POST['role'] ?? 'seller'),
-                    $password
+                    $password,
+                    (string) ($_POST['class_name'] ?? '')
                 );
                 flash('success', 'Account aangemaakt.');
+                redirect($backTo);
+
+            case 'account_approve':
+                $user = Auth::require_admin();
+                $backTo = 'index.php?view=accounts';
+                $id = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
+                if ($id === false || $id <= 0) {
+                    throw new ValidationException('Ongeldig account.');
+                }
+                UserRepository::set_approved($id, ($_POST['approved'] ?? '') === '1');
+                flash('success', ($_POST['approved'] ?? '') === '1'
+                    ? 'Verkopersaccount goedgekeurd.'
+                    : 'Goedkeuring van het account ingetrokken.');
+                redirect($backTo);
+
+            case 'invitation_create':
+                $user = Auth::require_admin();
+                $backTo = 'index.php?view=accounts';
+                $_SESSION['new_invitation_url'] = InvitationRepository::create((int) $user['id']);
+                flash('success', 'Uitnodigingslink aangemaakt. Deel hem binnen 7 dagen; hij werkt maar één keer.');
+                redirect($backTo);
+
+            case 'invitation_revoke':
+                Auth::require_admin();
+                $backTo = 'index.php?view=accounts';
+                $id = filter_var($_POST['invitation_id'] ?? null, FILTER_VALIDATE_INT);
+                if ($id === false || $id <= 0) {
+                    throw new ValidationException('Ongeldige uitnodiging.');
+                }
+                if (!InvitationRepository::revoke($id)) {
+                    throw new ValidationException('Deze uitnodiging is al gebruikt, verlopen of ingetrokken.');
+                }
+                flash('success', 'Uitnodigingslink ingetrokken.');
                 redirect($backTo);
 
             case 'account_active':
@@ -202,6 +274,44 @@ try {
                 flash('success', 'Wachtwoord bijgewerkt.');
                 redirect($backTo);
 
+            case 'password_change':
+                $user = Auth::require_user();
+                $backTo = 'index.php?view=password';
+                $password = (string) ($_POST['password'] ?? '');
+                $confirm = (string) ($_POST['password_confirm'] ?? '');
+                if ($password !== $confirm) {
+                    throw new ValidationException('De twee nieuwe wachtwoorden komen niet overeen.');
+                }
+                UserRepository::change_password(
+                    (int) $user['id'],
+                    (string) ($_POST['current_password'] ?? ''),
+                    $password
+                );
+                session_regenerate_id(true);
+                flash('success', 'Je wachtwoord is gewijzigd.');
+                redirect($backTo);
+
+            case 'settings_save':
+                Auth::require_admin();
+                $backTo = 'index.php?view=finance';
+                SettingsRepository::save_configuration(
+                    (string) ($_POST['rose_price'] ?? ''),
+                    (string) ($_POST['lolly_price'] ?? ''),
+                    (string) ($_POST['order_deadline'] ?? '')
+                );
+                flash('success', 'Prijzen en sluitingstijd opgeslagen.');
+                redirect($backTo);
+
+            case 'data_wipe':
+                Auth::require_admin();
+                $backTo = 'index.php?view=finance';
+                if (($_POST['confirmation'] ?? '') !== 'WISSEN') {
+                    throw new ValidationException('Typ WISSEN om de actiegegevens te verwijderen.');
+                }
+                SettingsRepository::wipe_action_data();
+                flash('success', 'Kaartjes, verkopers, uitnodigingen en actie-instellingen zijn verwijderd. Beheerdersaccounts zijn behouden.');
+                redirect('index.php?view=accounts');
+
             default:
                 http_response_code(400);
                 exit('Onbekende actie.');
@@ -218,6 +328,16 @@ try {
         render_page('login', 'Inloggen', null, 'login', ['old' => take_old()]);
     }
 
+    if ($view === 'register') {
+        header('Referrer-Policy: no-referrer');
+        header('Cache-Control: no-store, private');
+        $token = (string) ($_GET['token'] ?? '');
+        render_page('register', 'Account aanvragen', null, 'register', [
+            'token' => $token,
+            'invitationValid' => InvitationRepository::is_valid($token),
+        ]);
+    }
+
     $user = Auth::require_user();
 
     switch ($view) {
@@ -230,6 +350,7 @@ try {
             $search = mb_substr(trim((string) ($_GET['q'] ?? '')), 0, 100);
             render_page('overview', 'Bezorgoverzicht', $user, 'overview', [
                 'cards' => CardRepository::visible_cards((int) $user['id'], $status, $search),
+                'classes' => CardRepository::class_names((int) $user['id']),
                 'stats' => CardRepository::stats((int) $user['id']),
                 'status' => $status,
                 'search' => $search,
@@ -271,8 +392,74 @@ try {
             $user = Auth::require_admin();
             render_page('accounts', 'Accounts', $user, 'accounts', [
                 'users' => UserRepository::list_all(),
+                'invitations' => InvitationRepository::list_all(),
+                'newInvitationUrl' => take_new_invitation_url(),
                 'currentUser' => $user,
             ]);
+            break;
+
+        case 'finance':
+            $user = Auth::require_admin();
+            render_page('finance', 'Kas & actie-instellingen', $user, 'finance', [
+                'prices' => SettingsRepository::prices(),
+                'sellerTotals' => SettingsRepository::cash_by_seller((int) $user['id']),
+                'purchaseTotals' => SettingsRepository::purchase_totals((int) $user['id']),
+                'deadlineInput' => SettingsRepository::deadline_input(),
+                'deadline' => SettingsRepository::deadline(),
+            ]);
+            break;
+
+        case 'class_print':
+            $user = Auth::require_admin();
+            $classParam = $_GET['class'] ?? null;
+            if (!is_string($classParam)) {
+                http_response_code(400);
+                exit('Kies een klas.');
+            }
+            $className = mb_substr(trim($classParam), 0, 60);
+            render_page('class_print', 'Bezorglijst ' . $className, $user, 'print', [
+                'className' => $className,
+                'cards' => CardRepository::visible_cards_by_class((int) $user['id'], $className),
+            ]);
+            break;
+
+        case 'export':
+            $user = Auth::require_admin();
+            $cards = array_merge(
+                CardRepository::visible_cards((int) $user['id'], 'all'),
+                CardRepository::visible_cards((int) $user['id'], 'held')
+            );
+            usort($cards, static fn(array $a, array $b): int => (int) $a['id'] <=> (int) $b['id']);
+            header('Content-Type: text/csv; charset=UTF-8');
+            header('Content-Disposition: attachment; filename="valentijnsactie.csv"');
+            header('Cache-Control: no-store, private');
+            $output = fopen('php://output', 'wb');
+            if ($output === false) {
+                throw new RuntimeException('CSV-export kon niet worden geopend.');
+            }
+            fwrite($output, "\xEF\xBB\xBF");
+            fputcsv($output, ['ID', 'Product', 'Ontvanger', 'Klas', 'Bericht', 'Anoniem', 'Tegengehouden', 'Ingevoerd op', 'Bezorgd op'], ';', '"', '');
+            foreach ($cards as $card) {
+                $safeCell = static function (string $value): string {
+                    return preg_match('/\A[\x00-\x20]*[=+\-@]/', $value) === 1 ? "'" . $value : $value;
+                };
+                fputcsv($output, [
+                    $card['id'],
+                    $safeCell((string) $card['product']),
+                    $safeCell((string) $card['recipient']),
+                    $safeCell((string) $card['recipient_class']),
+                    $safeCell((string) $card['message']),
+                    (int) $card['anonymous'] === 1 ? 'Ja' : 'Nee',
+                    $card['held_at'] !== null ? 'Ja' : 'Nee',
+                    $safeCell((string) $card['entered_at']),
+                    $safeCell((string) ($card['delivered_at'] ?? '')),
+                ], ';', '"', '');
+            }
+            fclose($output);
+            exit;
+
+        case 'password':
+            render_page('password', 'Wachtwoord wijzigen', $user, 'password');
             break;
 
         default:
@@ -303,4 +490,11 @@ function take_old(string $key = 'old'): array
     $old = $_SESSION[$key] ?? [];
     unset($_SESSION[$key]);
     return is_array($old) ? $old : [];
+}
+
+function take_new_invitation_url(): ?string
+{
+    $url = $_SESSION['new_invitation_url'] ?? null;
+    unset($_SESSION['new_invitation_url']);
+    return is_string($url) ? $url : null;
 }

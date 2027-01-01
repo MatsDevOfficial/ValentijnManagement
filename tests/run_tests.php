@@ -75,13 +75,18 @@ check('migratie behoudt bestaand kaartje', $legacyCard !== null
 check('migratie behoudt bestaande gebruiker', UserRepository::find_by_name('Oud', 'Gebruiker') !== null);
 check('migratie voegt nieuwe kolommen toe', in_array('anonymous', $legacyColumns, true)
     && in_array('held_at', $legacyColumns, true)
-    && in_array('held_by', $legacyColumns, true));
+    && in_array('held_by', $legacyColumns, true)
+    && in_array('recipient_class', $legacyColumns, true));
 check('migratie zet anoniem standaard op niet-anoniem', (int) $legacyCard['anonymous'] === 0
-    && $legacyCard['held_at'] === null && $legacyCard['held_by'] === null);
+    && $legacyCard['held_at'] === null && $legacyCard['held_by'] === null
+    && $legacyCard['recipient_class'] === '');
+check('migratie keurt bestaande accounts goed en houdt klas leeg', (int) UserRepository::find_by_id(1)['approved'] === 1
+    && UserRepository::find_by_id(1)['class_name'] === '');
 
 $adminId = UserRepository::create('Eva', 'Baas', 'admin', 'AdminPass123!');
 $lisaId = UserRepository::create('Lisa', 'de Vries', 'seller', 'SellerPass123!');
 $tomId = UserRepository::create('Tom', 'Jansen', 'seller', 'SellerPass123!');
+SettingsRepository::save_configuration('2.00', '1.00', '');
 
 // Kaartjes rechtstreeks in de database plaatsen (zonder de self-check van create()).
 $seed = static function (string $product, string $recipient, string $message, int $enteredBy): int {
@@ -225,6 +230,20 @@ try {
     $entryPage = request('/index.php?view=entry', [], $lisaCookie);
     check('inlogpagina toont invoerformulier', str_contains($entryPage['body'], 'Kaartje invoeren'));
     $csrfLisa = csrf_from($entryPage['body']);
+    query('DELETE FROM settings');
+    $noPricePage = request('/index.php?view=entry', [], $lisaCookie);
+    check('verkoper ziet dat prijzen eerst moeten worden ingesteld',
+        str_contains($noPricePage['body'], 'prijzen van rozen en lolly') && str_contains($noPricePage['body'], 'disabled'));
+    $cardCountWithoutPrices = (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($noPricePage['body']), 'action' => 'card_create',
+        'product' => 'roos', 'recipient' => 'Sanne Bakker', 'sender' => 'Test',
+    ], $lisaCookie);
+    check('kaartje kan niet zonder ingestelde prijzen worden ingevoerd', $r['status'] === 303
+        && (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0) === $cardCountWithoutPrices);
+    SettingsRepository::save_configuration('2.00', '1.00', '');
+    $entryPage = request('/index.php?view=entry', [], $lisaCookie);
+    $csrfLisa = csrf_from($entryPage['body']);
 
     // 5. Zelfgericht filter in het bezorgoverzicht
     $overview = request('/index.php?view=overview', [], $lisaCookie);
@@ -323,6 +342,228 @@ try {
     $duplicateFlash = request('/index.php?view=accounts', [], $adminCookie);
     check('melding bij dubbel account', str_contains($duplicateFlash['body'], 'bestaat al'));
 
+    // Secure invitation, one-time registration, and administrator approval
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($accountsPage['body']),
+        'action' => 'invitation_create',
+    ], $adminCookie);
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    check('beheerder kan uitnodiging maken', $r['status'] === 303
+        && preg_match('/id="invite-link"[^>]*value="([^"]+)"/', $accountsPage['body'], $inviteMatch) === 1);
+    $inviteUrl = html_entity_decode($inviteMatch[1] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    preg_match('/token=([a-f0-9]{64})/', $inviteUrl, $tokenMatch);
+    $inviteToken = $tokenMatch[1] ?? '';
+    check('uitnodiging heeft een onraadbare tokenlengte', strlen($inviteToken) === 64);
+    $hashedInvitation = fetch_one('SELECT id, created_at, expires_at FROM invitations WHERE token_hash = :hash', [
+        ':hash' => hash('sha256', $inviteToken),
+    ]);
+    check('database bewaart alleen de tokenhash', $inviteToken !== ''
+        && $hashedInvitation !== null
+        && fetch_one('SELECT id FROM invitations WHERE token_hash = :token', [':token' => $inviteToken]) === null);
+    check('uitnodiging verloopt exact na zeven dagen', $hashedInvitation !== null
+        && (int) $hashedInvitation['expires_at'] - (int) $hashedInvitation['created_at'] === 7 * 24 * 60 * 60);
+    $inviteCookie = $tmp . '/invite.cookie';
+    $invitePath = (string) (parse_url($inviteUrl, PHP_URL_PATH) ?? '/');
+    $registerPage = request($invitePath . '?view=register&token=' . rawurlencode($inviteToken), [], $inviteCookie);
+    check('geldige uitnodiging toont aanmeldformulier', $registerPage['status'] === 200
+        && str_contains($registerPage['body'], 'Account aanvragen'));
+    $r = request('/index.php', [
+        'csrf' => csrf_from($registerPage['body']),
+        'action' => 'seller_register',
+        'token' => $inviteToken,
+        'first_name' => 'Uitgenodigd',
+        'last_name' => 'Tester',
+        'class_name' => '3B',
+        'password' => 'InvitePass123!',
+        'password_confirm' => 'InvitePass123!',
+    ], $inviteCookie);
+    check('registratie via uitnodiging slaagt', $r['status'] === 303);
+    $pending = fetch_one('SELECT approved, class_name, role FROM users WHERE first_name = :first', [':first' => 'Uitgenodigd']);
+    check('nieuw account wacht op goedkeuring en bewaart de klas', $pending !== null
+        && (int) $pending['approved'] === 0 && $pending['class_name'] === '3B' && $pending['role'] === 'seller');
+    check('onbevestigd account kan niet inloggen', UserRepository::find_by_name('Uitgenodigd', 'Tester') === null);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($accountsPage['body']),
+        'action' => 'account_approve',
+        'user_id' => (string) fetch_one('SELECT id FROM users WHERE first_name = :first', [':first' => 'Uitgenodigd'])['id'],
+        'approved' => '1',
+    ], $adminCookie);
+    check('beheerder kan account goedkeuren', $r['status'] === 303
+        && UserRepository::find_by_name('Uitgenodigd', 'Tester') !== null);
+    $loginPage = request('/index.php?view=login', [], $inviteCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($loginPage['body']),
+        'action' => 'login',
+        'first_name' => 'Uitgenodigd',
+        'last_name' => 'Tester',
+        'password' => 'InvitePass123!',
+    ], $inviteCookie);
+    check('goedgekeurd account kan inloggen', $r['status'] === 303);
+    $registerPage = request('/index.php?view=register&token=' . rawurlencode($inviteToken), [], $inviteCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($registerPage['body']),
+        'action' => 'seller_register',
+        'token' => $inviteToken,
+        'first_name' => 'Tweede',
+        'last_name' => 'Gebruik',
+        'class_name' => '',
+        'password' => 'InvitePass123!',
+        'password_confirm' => 'InvitePass123!',
+    ], $inviteCookie);
+    check('uitnodiging kan maar één keer worden gebruikt', $r['status'] === 303
+        && fetch_one('SELECT id FROM users WHERE first_name = :first', [':first' => 'Tweede']) === null);
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    request('/index.php', [
+        'csrf' => csrf_from($accountsPage['body']),
+        'action' => 'invitation_create',
+    ], $adminCookie);
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    preg_match('/id="invite-link"[^>]*value="([^"]+)"/', $accountsPage['body'], $revocableLinkMatch);
+    $revocableUrl = html_entity_decode($revocableLinkMatch[1] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    preg_match('/token=([a-f0-9]{64})/', $revocableUrl, $revocableTokenMatch);
+    $revocableToken = $revocableTokenMatch[1] ?? '';
+    $revocableInvitation = fetch_one('SELECT id, token_hash FROM invitations ORDER BY id DESC LIMIT 1');
+    check('nieuw aangemaakte uitnodiging werkt', $revocableToken !== ''
+        && hash_equals((string) $revocableInvitation['token_hash'], hash('sha256', $revocableToken)));
+    $r = request('/index.php', [
+        'csrf' => csrf_from($accountsPage['body']),
+        'action' => 'invitation_revoke',
+        'invitation_id' => (string) $revocableInvitation['id'],
+    ], $adminCookie);
+    check('beheerder kan ongebruikte uitnodiging intrekken', $r['status'] === 303
+        && fetch_one('SELECT revoked_at FROM invitations WHERE id = :id', [':id' => (int) $revocableInvitation['id']])['revoked_at'] !== null);
+    check('ingetrokken uitnodiging kan niet meer worden gebruikt',
+        InvitationRepository::is_valid($revocableToken) === false);
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    request('/index.php', [
+        'csrf' => csrf_from($accountsPage['body']),
+        'action' => 'invitation_create',
+    ], $adminCookie);
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    preg_match('/id="invite-link"[^>]*value="([^"]+)"/', $accountsPage['body'], $expiredLinkMatch);
+    $expiredUrl = html_entity_decode($expiredLinkMatch[1] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    preg_match('/token=([a-f0-9]{64})/', $expiredUrl, $expiredTokenMatch);
+    $expiredToken = $expiredTokenMatch[1] ?? '';
+    $expiredInvitation = fetch_one('SELECT id FROM invitations ORDER BY id DESC LIMIT 1');
+    query('UPDATE invitations SET expires_at = :expires WHERE id = :id', [
+        ':expires' => time() - 1,
+        ':id' => (int) $expiredInvitation['id'],
+    ]);
+    check('verlopen uitnodiging kan niet meer worden gebruikt', $expiredToken !== ''
+        && InvitationRepository::is_valid($expiredToken) === false);
+
+    // Create a second administrator and configure pricing/deadline.
+    $accountsPage = request('/index.php?view=accounts', [], $adminCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($accountsPage['body']),
+        'action' => 'account_create',
+        'first_name' => 'Tweede',
+        'last_name' => 'Beheerder',
+        'role' => 'admin',
+        'password' => 'SecondAdmin123!',
+        'password_confirm' => 'SecondAdmin123!',
+    ], $adminCookie);
+    check('beheerder kan tweede beheerder maken', $r['status'] === 303
+        && UserRepository::find_by_name('Tweede', 'Beheerder') !== null);
+    $financePage = request('/index.php?view=finance', [], $adminCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($financePage['body']),
+        'action' => 'settings_save',
+        'rose_price' => '1.50',
+        'lolly_price' => '0.75',
+        'order_deadline' => '',
+    ], $adminCookie);
+    check('beheerder kan prijzen instellen', $r['status'] === 303
+        && SettingsRepository::prices() === ['roos' => 150, 'lolly' => 75]);
+    $financePage = request('/index.php?view=finance', [], $adminCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($financePage['body']),
+        'action' => 'settings_save',
+        'rose_price' => '2.00',
+        'lolly_price' => '1.00',
+        'order_deadline' => '2000-01-01T00:00',
+    ], $adminCookie);
+    check('beheerder kan sluitingstijd instellen', $r['status'] === 303 && !SettingsRepository::orders_open());
+    $countBeforeClosed = (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0);
+    $r = request('/index.php', [
+        'csrf' => $csrfLisa, 'action' => 'card_create', 'product' => 'roos',
+        'recipient' => 'Sanne Bakker', 'sender' => 'Afzender', 'message' => 'Na sluiting',
+    ], $lisaCookie);
+    check('bestelling na sluitingstijd geweigerd', $r['status'] === 303
+        && (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0) === $countBeforeClosed);
+    $financePage = request('/index.php?view=finance', [], $adminCookie);
+    request('/index.php', [
+        'csrf' => csrf_from($financePage['body']),
+        'action' => 'settings_save',
+        'rose_price' => '2.00',
+        'lolly_price' => '1.00',
+        'order_deadline' => '',
+    ], $adminCookie);
+    check('sluitingstijd wissen heropent bestellingen', SettingsRepository::orders_open());
+
+    $financePage = request('/index.php?view=finance', [], $adminCookie);
+    check('kasoverzicht en inkooplijst alleen voor beheerders', $financePage['status'] === 200
+        && str_contains($financePage['body'], 'Kas per verkoper')
+        && str_contains($financePage['body'], 'Benodigdheden'));
+    check('verkoper kan kasoverzicht niet openen',
+        request('/index.php?view=finance', [], $lisaCookie)['status'] === 403);
+    $sellerCash = SettingsRepository::cash_by_seller($adminId);
+    $cashMatches = true;
+    foreach ($sellerCash as $sellerRow) {
+        $sellerCounts = fetch_one(
+            'SELECT
+                SUM(CASE WHEN product = \'roos\' THEN 1 ELSE 0 END) AS roses,
+                SUM(CASE WHEN product = \'lolly\' THEN 1 ELSE 0 END) AS lollies
+             FROM cards c
+             WHERE c.entered_by = :seller AND c.held_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM user_name_keys k
+                   WHERE k.user_id = :viewer AND k.name_key = c.recipient_key
+               )',
+            [':seller' => (int) $sellerRow['id'], ':viewer' => $adminId]
+        ) ?? [];
+        $expectedAmount = (int) ($sellerCounts['roses'] ?? 0) * 200
+            + (int) ($sellerCounts['lollies'] ?? 0) * 100;
+        $cashMatches = $cashMatches && (int) $sellerRow['amount_cents'] === $expectedAmount;
+    }
+    check('kas per verkoper telt prijzen en sluit eigen kaartjes uit', $cashMatches
+        && count(array_filter($sellerCash, static fn(array $row): bool => (int) $row['amount_cents'] > 0)) >= 1);
+    $classPrint = request('/index.php?view=class_print&class=2A', [], $adminCookie);
+    check('bezorglijst per klas toont geen berichten of afzenders', $classPrint['status'] === 200
+        && str_contains($classPrint['body'], 'Sanne Bakker')
+        && !str_contains($classPrint['body'], 'Stille groet')
+        && !str_contains($classPrint['body'], 'GEHEIMAFZENDER999'));
+    request('/index.php', [
+        'csrf' => $csrfLisa, 'action' => 'card_create',
+        'product' => 'roos', 'recipient' => 'Sanne Bakker', 'anonymous' => '1',
+        'message' => '=2+2',
+    ], $lisaCookie);
+    $csv = request('/index.php?view=export', [], $adminCookie);
+    check('CSV-export alleen voor beheerders en zonder afzenders', $csv['status'] === 200
+        && str_contains($csv['headers']['content-type'] ?? '', 'text/csv')
+        && !str_contains($csv['body'], 'GEHEIMAFZENDER999')
+        && str_contains($csv['body'], 'Ontvanger'));
+    check('CSV-export voorkomt spreadsheetformules', str_contains($csv['body'], "'=2+2"));
+    check('verkoper kan CSV niet exporteren', request('/index.php?view=export', [], $lisaCookie)['status'] === 403);
+
+    $passwordPage = request('/index.php?view=password', [], $lisaCookie);
+    $csrfPassword = csrf_from($passwordPage['body']);
+    request('/index.php', [
+        'csrf' => $csrfPassword, 'action' => 'password_change',
+        'current_password' => 'SellerPass123!', 'password' => 'SellerPass456!',
+        'password_confirm' => 'SellerPass456!',
+    ], $lisaCookie);
+    $lisaHash = fetch_one('SELECT password_hash FROM users WHERE id = :id', [':id' => $lisaId])['password_hash'];
+    check('verkoper kan wachtwoord wijzigen na verificatie huidig wachtwoord',
+        password_verify('SellerPass456!', (string) $lisaHash));
+    $passwordPage = request('/index.php?view=password', [], $lisaCookie);
+    request('/index.php', [
+        'csrf' => csrf_from($passwordPage['body']), 'action' => 'password_change',
+        'current_password' => 'SellerPass456!', 'password' => 'SellerPass123!',
+        'password_confirm' => 'SellerPass123!',
+    ], $lisaCookie);
+
     // 14. CSRF op overige POST's
     $r = request('/index.php', ['action' => 'delivery_set', 'card_id' => (string) $c4, 'done' => '1'], $lisaCookie);
     check('CSRF op afvinken geweigerd', $r['status'] === 403);
@@ -331,11 +572,12 @@ try {
     $anonRecipient = 'Sanne Bakker';
     $r = request('/index.php', [
         'csrf' => $csrfLisa, 'action' => 'card_create', 'product' => 'lolly',
-        'recipient' => $anonRecipient, 'anonymous' => '1', 'message' => 'Stille groet',
+        'recipient' => $anonRecipient, 'recipient_class' => '2A', 'anonymous' => '1', 'message' => 'Stille groet',
     ], $lisaCookie);
     check('anoniem kaartje invoeren zonder afzender slaagt', $r['status'] === 303);
     $anonRow = fetch_one('SELECT id, anonymous FROM cards WHERE message = :m', [':m' => 'Stille groet']);
     check('anoniem vlag opgeslagen', $anonRow !== null && (int) $anonRow['anonymous'] === 1);
+    check('klas van ontvanger opgeslagen', fetch_one('SELECT recipient_class FROM cards WHERE id = :id', [':id' => (int) $anonRow['id']])['recipient_class'] === '2A');
     $anonId = (int) ($anonRow['id'] ?? 0);
     check('anoniem kaartje getoond met Anoniem-badge', str_contains(
         request('/index.php?view=overview', [], $lisaCookie)['body'],
@@ -450,6 +692,26 @@ try {
     check('uitloggen slaagt', $r['status'] === 303);
     $r = request('/index.php?view=entry', [], $lisaCookie);
     check('sessie na uitloggen ongeldig', $r['status'] === 303 && str_contains($r['headers']['location'] ?? '', 'view=login'));
+
+    $financePage = request('/index.php?view=finance', [], $adminCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($financePage['body']),
+        'action' => 'data_wipe',
+        'confirmation' => 'wissen',
+    ], $adminCookie);
+    check('gegevens wissen vereist juiste bevestiging', $r['status'] === 303
+        && (int) fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] > 0);
+    $financePage = request('/index.php?view=finance', [], $adminCookie);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($financePage['body']),
+        'action' => 'data_wipe',
+        'confirmation' => 'WISSEN',
+    ], $adminCookie);
+    check('actiegegevens wissen laat beheerders en alleen beheerders over', $r['status'] === 303
+        && (int) fetch_one("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")['n'] === 2
+        && (int) fetch_one("SELECT COUNT(*) AS n FROM users WHERE role = 'seller'")['n'] === 0
+        && (int) fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] === 0
+        && (int) fetch_one('SELECT COUNT(*) AS n FROM invitations')['n'] === 0);
 } catch (Throwable $e) {
     $failures[] = 'Onverwachte uitzondering: ' . $e->getMessage();
 }

@@ -9,6 +9,8 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/security.php';
 require_once __DIR__ . '/users.php';
+require_once __DIR__ . '/invitations.php';
+require_once __DIR__ . '/settings.php';
 require_once __DIR__ . '/cards.php';
 require_once __DIR__ . '/auth.php';
 

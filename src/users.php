@@ -11,7 +11,7 @@ final class UserRepository
     public static function find_by_id(int $id): ?array
     {
         return fetch_one(
-            'SELECT id, first_name, last_name, role, active, created_at
+            'SELECT id, first_name, last_name, role, active, approved, class_name, created_at
              FROM users WHERE id = :id AND active = 1',
             [':id' => $id]
         );
@@ -20,11 +20,11 @@ final class UserRepository
     public static function find_by_name(string $first, string $last): ?array
     {
         return fetch_one(
-            'SELECT id, first_name, last_name, role, password_hash, active
+            'SELECT id, first_name, last_name, role, password_hash, active, approved
              FROM users
              WHERE first_name = :first COLLATE NOCASE
                AND last_name = :last COLLATE NOCASE
-               AND active = 1',
+               AND active = 1 AND approved = 1',
             [':first' => $first, ':last' => $last]
         );
     }
@@ -32,19 +32,51 @@ final class UserRepository
     public static function list_all(): array
     {
         return fetch_all(
-            'SELECT id, first_name, last_name, role, active, created_at
+            'SELECT id, first_name, last_name, role, active, approved, class_name, created_at
              FROM users
              ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE'
         );
     }
 
-    public static function create(string $first, string $last, string $role, string $password): int
+    public static function create(
+        string $first,
+        string $last,
+        string $role,
+        string $password,
+        string $className = '',
+        bool $approved = true
+    ): int
     {
+        return transaction(static fn(): int => self::create_in_transaction(
+            $first,
+            $last,
+            $role,
+            $password,
+            $className,
+            $approved
+        ));
+    }
+
+    /**
+     * Create an account inside a caller-owned transaction, for atomic invitation redemption.
+     */
+    public static function create_in_transaction(
+        string $first,
+        string $last,
+        string $role,
+        string $password,
+        string $className = '',
+        bool $approved = true
+    ): int {
         $first = trim($first);
         $last = trim($last);
+        $className = trim($className);
         if ($first === '' || mb_strlen($first, 'UTF-8') > 60
             || $last === '' || mb_strlen($last, 'UTF-8') > 60) {
             throw new ValidationException('Vul een voor- en achternaam in (maximaal 60 tekens).');
+        }
+        if (mb_strlen($className, 'UTF-8') > 60) {
+            throw new ValidationException('De klas mag maximaal 60 tekens bevatten.');
         }
         if (!in_array($role, ['seller', 'admin'], true)) {
             throw new ValidationException('Ongeldige rol.');
@@ -67,22 +99,22 @@ final class UserRepository
             throw new RuntimeException('Wachtwoord kon niet worden gehasht.');
         }
 
-        return transaction(static function () use ($first, $last, $role, $hash): int {
-            query(
-                'INSERT INTO users (first_name, last_name, role, password_hash, active, created_at)
-                 VALUES (:first, :last, :role, :hash, 1, :now)',
-                [
-                    ':first' => $first,
-                    ':last' => $last,
-                    ':role' => $role,
-                    ':hash' => $hash,
-                    ':now' => gmdate('Y-m-d H:i:s'),
-                ]
-            );
-            $id = (int) db()->lastInsertRowID();
-            self::sync_name_keys($id, $first, $last);
-            return $id;
-        });
+        query(
+            'INSERT INTO users (first_name, last_name, role, password_hash, active, approved, class_name, created_at)
+             VALUES (:first, :last, :role, :hash, 1, :approved, :class_name, :now)',
+            [
+                ':first' => $first,
+                ':last' => $last,
+                ':role' => $role,
+                ':hash' => $hash,
+                ':approved' => $approved ? 1 : 0,
+                ':class_name' => $className,
+                ':now' => gmdate('Y-m-d H:i:s'),
+            ]
+        );
+        $id = (int) db()->lastInsertRowID();
+        self::sync_name_keys($id, $first, $last);
+        return $id;
     }
 
     public static function sync_name_keys(int $userId, string $first, string $last): void
@@ -111,6 +143,18 @@ final class UserRepository
         ]);
     }
 
+    public static function set_approved(int $id, bool $approved): void
+    {
+        $user = fetch_one('SELECT id, role FROM users WHERE id = :id', [':id' => $id]);
+        if ($user === null || $user['role'] !== 'seller') {
+            throw new ValidationException('Verkopersaccount niet gevonden.');
+        }
+        query('UPDATE users SET approved = :approved WHERE id = :id', [
+            ':approved' => $approved ? 1 : 0,
+            ':id' => $id,
+        ]);
+    }
+
     public static function set_password(int $id, string $password): void
     {
         if (strlen($password) < 8 || strlen($password) > 128) {
@@ -128,6 +172,17 @@ final class UserRepository
             ':hash' => $hash,
             ':id' => $id,
         ]);
+    }
+
+    public static function change_password(int $id, string $currentPassword, string $newPassword): void
+    {
+        $user = fetch_one('SELECT password_hash FROM users WHERE id = :id AND active = 1 AND approved = 1', [
+            ':id' => $id,
+        ]);
+        if ($user === null || !password_verify($currentPassword, (string) $user['password_hash'])) {
+            throw new ValidationException('Het huidige wachtwoord is onjuist.');
+        }
+        self::set_password($id, $newPassword);
     }
 
     public static function count_active_admins(): int

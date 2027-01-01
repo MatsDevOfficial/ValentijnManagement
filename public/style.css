@@ -496,6 +496,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); }
 .class-print-links > strong { margin-right: 8px; font-size: .9rem; }
 .finance-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(250px, .8fr); gap: 18px; }
 .finance-grid .card { min-width: 0; }
+.stock-card { border-color: rgba(166, 60, 89, .2); }
+.stock-card > p { max-width: 850px; line-height: 1.55; }
+.stock-card .notice { margin: 18px 0; }
 .purchase-list { display: grid; gap: 10px; }
 .purchase-item {
     display: flex;

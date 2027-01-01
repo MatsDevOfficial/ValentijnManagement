@@ -18,6 +18,8 @@ $totalCash = array_sum(array_column($sellerTotals, 'amount_cents'));
     <div class="stat"><span class="stat-num"><?= e(SettingsRepository::money($totalCash)) ?></span><span>totaal in kas</span></div>
     <div class="stat"><span class="stat-num"><?= (int) $purchaseTotals['roos'] ?></span><span>rozen inkopen</span></div>
     <div class="stat"><span class="stat-num"><?= (int) $purchaseTotals['lolly'] ?></span><span>lolly's inkopen</span></div>
+    <div class="stat"><span class="stat-num"><?= $stock['roos'] === null ? '—' : (int) $stock['roos'] ?></span><span>rozen op voorraad</span></div>
+    <div class="stat"><span class="stat-num"><?= $stock['lolly'] === null ? '—' : (int) $stock['lolly'] ?></span><span>lolly's op voorraad</span></div>
 </section>
 
 <div class="finance-grid">
@@ -63,6 +65,29 @@ $totalCash = array_sum(array_column($sellerTotals, 'amount_cents'));
         </div>
     </section>
 </div>
+
+<section class="card stock-card">
+    <div class="section-heading">
+        <div><p class="eyebrow">Beschikbaar voor nieuwe kaartjes</p><h2>Voorraad beheren</h2></div>
+    </div>
+    <p class="muted">Stel de huidige beschikbare voorraad in. Bij invoer wordt één product afgeboekt; tegenhouden of verwijderen boekt het terug. Een kaartje vrijgeven boekt het opnieuw af.</p>
+    <?php if ($stock['roos'] === null || $stock['lolly'] === null): ?>
+        <p class="notice">Stel beide voorraadstanden in voordat verkopers kaartjes kunnen invoeren. Bij bestaande acties is de voorraad niet automatisch afgeleid uit historische kaartjes.</p>
+    <?php endif; ?>
+    <form method="post" action="index.php" class="settings-form">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="stock_save">
+        <div class="grid two">
+            <label>Rozen beschikbaar
+                <input type="number" name="rose_stock" min="0" max="999999" step="1" required value="<?= $stock['roos'] === null ? '' : (int) $stock['roos'] ?>" placeholder="Bijv. 120">
+            </label>
+            <label>Lolly's beschikbaar
+                <input type="number" name="lolly_stock" min="0" max="999999" step="1" required value="<?= $stock['lolly'] === null ? '' : (int) $stock['lolly'] ?>" placeholder="Bijv. 200">
+            </label>
+        </div>
+        <button class="btn primary" type="submit">Voorraad opslaan</button>
+    </form>
+</section>
 
 <section class="card">
     <div class="section-heading">

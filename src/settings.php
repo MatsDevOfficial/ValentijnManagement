@@ -28,6 +28,59 @@ final class SettingsRepository
         return $prices['roos'] > 0 && $prices['lolly'] > 0;
     }
 
+    public static function stock(): array
+    {
+        $roseStock = self::get('stock_roos');
+        $lollyStock = self::get('stock_lolly');
+        return [
+            'roos' => $roseStock === '' ? null : (int) $roseStock,
+            'lolly' => $lollyStock === '' ? null : (int) $lollyStock,
+        ];
+    }
+
+    public static function stock_configured(): bool
+    {
+        $stock = self::stock();
+        return $stock['roos'] !== null && $stock['lolly'] !== null;
+    }
+
+    public static function save_stock(string $roos, string $lolly): void
+    {
+        $stock = [
+            'stock_roos' => self::parse_stock($roos, 'rozen'),
+            'stock_lolly' => self::parse_stock($lolly, 'lolly\'s'),
+        ];
+        transaction(static function () use ($stock): void {
+            foreach ($stock as $key => $count) {
+                self::set($key, (string) $count);
+            }
+        });
+    }
+
+    /**
+     * Change stock inside the current order transaction.
+     * The immediate transaction serializes concurrent order submissions.
+     */
+    public static function adjust_stock(string $product, int $delta): void
+    {
+        if (!in_array($product, ['roos', 'lolly'], true)) {
+            throw new InvalidArgumentException('Ongeldig voorraadproduct.');
+        }
+        $key = 'stock_' . $product;
+        $current = self::get($key);
+        if ($current === '') {
+            throw new ValidationException('Een beheerder moet eerst de voorraad van rozen en lolly\'s instellen.');
+        }
+        $next = (int) $current + $delta;
+        if ($next < 0) {
+            throw new ValidationException('Onvoldoende voorraad voor ' . ($product === 'roos' ? 'rozen' : 'lolly\'s') . '.');
+        }
+        if ($next > 999999) {
+            throw new ValidationException('De voorraad kan maximaal 999.999 stuks bevatten.');
+        }
+        self::set($key, (string) $next);
+    }
+
     public static function save_configuration(string $roos, string $lolly, string $deadline): void
     {
         $prices = [
@@ -144,6 +197,15 @@ final class SettingsRepository
             throw new ValidationException('De prijs moet groter zijn dan € 0,00.');
         }
         return $cents;
+    }
+
+    private static function parse_stock(string $value, string $product): int
+    {
+        $value = trim($value);
+        if (preg_match('/\A\d{1,6}\z/D', $value) !== 1) {
+            throw new ValidationException('Vul voor ' . $product . ' een geheel aantal van 0 tot en met 999.999 in.');
+        }
+        return (int) $value;
     }
 
     private static function parse_deadline(string $value): ?int

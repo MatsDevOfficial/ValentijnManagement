@@ -476,6 +476,57 @@ try {
     ], $adminCookie);
     check('beheerder kan prijzen instellen', $r['status'] === 303
         && SettingsRepository::prices() === ['roos' => 150, 'lolly' => 75]);
+    check('voorraad is niet standaard als bekend aangemerkt',
+        !SettingsRepository::stock_configured() && SettingsRepository::stock() === ['roos' => null, 'lolly' => null]);
+    $cardsBeforeUnconfiguredStock = (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0);
+    $r = request('/index.php', [
+        'csrf' => $csrfLisa, 'action' => 'card_create',
+        'product' => 'roos', 'recipient' => 'Sanne Bakker', 'sender' => 'Afzender',
+        'message' => 'Voorraad niet ingesteld',
+    ], $lisaCookie);
+    check('bestelling geblokkeerd totdat voorraad is ingesteld', $r['status'] === 303
+        && (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0) === $cardsBeforeUnconfiguredStock);
+    $r = request('/index.php', [
+        'csrf' => csrf_from($financePage['body']),
+        'action' => 'stock_save',
+        'rose_stock' => '50',
+        'lolly_stock' => '50',
+    ], $adminCookie);
+    check('beheerder kan voorraad instellen', $r['status'] === 303
+        && SettingsRepository::stock() === ['roos' => 50, 'lolly' => 50]);
+    check('verkoper kan voorraad niet instellen', request('/index.php', [
+        'csrf' => $csrfLisa,
+        'action' => 'stock_save',
+        'rose_stock' => '10',
+        'lolly_stock' => '10',
+    ], $lisaCookie)['status'] === 403);
+    $r = request('/index.php', [
+        'csrf' => csrf_from(request('/index.php?view=finance', [], $adminCookie)['body']),
+        'action' => 'stock_save',
+        'rose_stock' => '-1',
+        'lolly_stock' => '10',
+    ], $adminCookie);
+    check('negatieve voorraad wordt geweigerd', $r['status'] === 303
+        && SettingsRepository::stock() === ['roos' => 50, 'lolly' => 50]);
+    $r = request('/index.php', [
+        'csrf' => csrf_from(request('/index.php?view=finance', [], $adminCookie)['body']),
+        'action' => 'stock_save',
+        'rose_stock' => '50',
+        'lolly_stock' => '0',
+    ], $adminCookie);
+    $cardsBeforeOutOfStock = (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0);
+    $sellerEntry = request('/index.php?view=entry', [], $lisaCookie);
+    check('verkoper ziet een uitverkocht product als niet beschikbaar',
+        str_contains($sellerEntry['body'], 'Lolly (niet beschikbaar)'));
+    $r = request('/index.php', [
+        'csrf' => $csrfLisa, 'action' => 'card_create',
+        'product' => 'lolly', 'recipient' => 'Sanne Bakker', 'sender' => 'Afzender',
+        'message' => 'Uitverkocht product',
+    ], $lisaCookie);
+    check('uitverkocht product kan niet worden besteld', $r['status'] === 303
+        && (int) (fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] ?? 0) === $cardsBeforeOutOfStock
+        && SettingsRepository::stock()['lolly'] === 0);
+    SettingsRepository::save_stock('50', '50');
     $financePage = request('/index.php?view=finance', [], $adminCookie);
     $r = request('/index.php', [
         'csrf' => csrf_from($financePage['body']),
@@ -505,7 +556,9 @@ try {
     $financePage = request('/index.php?view=finance', [], $adminCookie);
     check('kasoverzicht en inkooplijst alleen voor beheerders', $financePage['status'] === 200
         && str_contains($financePage['body'], 'Kas per verkoper')
-        && str_contains($financePage['body'], 'Benodigdheden'));
+        && str_contains($financePage['body'], 'Benodigdheden')
+        && str_contains($financePage['body'], 'Voorraad beheren')
+        && str_contains($financePage['body'], 'rozen op voorraad'));
     check('verkoper kan kasoverzicht niet openen',
         request('/index.php?view=finance', [], $lisaCookie)['status'] === 403);
     $sellerCash = SettingsRepository::cash_by_seller($adminId);
@@ -577,6 +630,7 @@ try {
     check('anoniem kaartje invoeren zonder afzender slaagt', $r['status'] === 303);
     $anonRow = fetch_one('SELECT id, anonymous FROM cards WHERE message = :m', [':m' => 'Stille groet']);
     check('anoniem vlag opgeslagen', $anonRow !== null && (int) $anonRow['anonymous'] === 1);
+    check('nieuwe lolly wordt direct van voorraad afgeboekt', SettingsRepository::stock() === ['roos' => 49, 'lolly' => 49]);
     check('klas van ontvanger opgeslagen', fetch_one('SELECT recipient_class FROM cards WHERE id = :id', [':id' => (int) $anonRow['id']])['recipient_class'] === '2A');
     $anonId = (int) ($anonRow['id'] ?? 0);
     check('anoniem kaartje getoond met Anoniem-badge', str_contains(
@@ -602,6 +656,17 @@ try {
     $updated = fetch_one('SELECT product, message, anonymous FROM cards WHERE id = :id', [':id' => $c6]);
     check('aanpassingen opgeslagen', $updated['product'] === 'lolly'
         && $updated['message'] === 'Aangepaste tekst' && (int) $updated['anonymous'] === 1);
+    check('productwijziging boekt beide voorraadstanden correct terug en af',
+        SettingsRepository::stock() === ['roos' => 50, 'lolly' => 48]);
+    SettingsRepository::save_stock('0', '48');
+    $r = request('/index.php', [
+        'csrf' => $csrfLisa, 'action' => 'card_update', 'card_id' => (string) $c6,
+        'product' => 'roos', 'recipient' => 'Sanne Bakker', 'message' => 'Voorraad rollback',
+    ], $lisaCookie);
+    check('productwijziging bij voorraadtekort rolt volledig terug', $r['status'] === 303
+        && fetch_one('SELECT product, message FROM cards WHERE id = :id', [':id' => $c6])['product'] === 'lolly'
+        && SettingsRepository::stock() === ['roos' => 0, 'lolly' => 48]);
+    SettingsRepository::save_stock('50', '48');
     $r = request('/index.php', [
         'csrf' => $csrfLisa, 'action' => 'card_update', 'card_id' => (string) $c6,
         'product' => 'roos', 'recipient' => 'lisa de vries', 'message' => 'Zelf',
@@ -619,6 +684,7 @@ try {
     // 18. Kaartjes tegenhouden en vrijgeven
     $r = request('/index.php', ['csrf' => $csrfLisa, 'action' => 'hold_set', 'card_id' => (string) $c4, 'held' => '1'], $lisaCookie);
     check('kaartje tegenhouden slaagt', $r['status'] === 303);
+    check('tegenhouden boekt product terug op voorraad', SettingsRepository::stock() === ['roos' => 51, 'lolly' => 48]);
     $activeOverview = request('/index.php?view=overview', [], $lisaCookie)['body'];
     check('tegengehouden kaartje uit bezorgoverzicht', !str_contains(
         $activeOverview,
@@ -635,6 +701,7 @@ try {
     ], $lisaCookie)['status'] === 403);
     request('/index.php', ['csrf' => $csrfLisa, 'action' => 'hold_set', 'card_id' => (string) $c4, 'held' => '0'], $lisaCookie);
     check('vrijgeven zet tegenhouden ongedaan', fetch_one('SELECT held_at FROM cards WHERE id = :id', [':id' => $c4])['held_at'] === null);
+    check('vrijgeven boekt product opnieuw af', SettingsRepository::stock() === ['roos' => 50, 'lolly' => 48]);
     request('/index.php', ['csrf' => $csrfLisa, 'action' => 'delivery_set', 'card_id' => (string) $c4, 'done' => '1'], $lisaCookie);
     check('vrijgegeven kaartje is weer bezorgbaar', fetch_one('SELECT delivered_at FROM cards WHERE id = :id', [':id' => $c4])['delivered_at'] !== null);
 
@@ -645,6 +712,7 @@ try {
     $r = request('/index.php', ['csrf' => $csrfLisa, 'action' => 'card_delete', 'card_id' => (string) $anonId], $lisaCookie);
     check('kaartje verwijderen slaagt', $r['status'] === 303
         && fetch_one('SELECT id FROM cards WHERE id = :id', [':id' => $anonId]) === null);
+    check('verwijderen boekt actief product terug op voorraad', SettingsRepository::stock() === ['roos' => 50, 'lolly' => 49]);
 
     // 20. Printbare kaartjes (alleen beheerder, zelfde privacyregels)
     check('verkoper kan niet afdrukken', request('/index.php?view=print', [], $lisaCookie)['status'] === 403);
@@ -686,6 +754,11 @@ try {
     check('CSRF op tegenhouden geweigerd', request('/index.php', [
         'action' => 'hold_set', 'card_id' => (string) $c6, 'held' => '1',
     ], $lisaCookie)['status'] === 403);
+    $stockBeforeInvalidPost = SettingsRepository::stock();
+    check('CSRF op voorraadinstellen geweigerd', request('/index.php', [
+        'action' => 'stock_save', 'rose_stock' => '10', 'lolly_stock' => '10',
+    ], $adminCookie)['status'] === 403
+        && SettingsRepository::stock() === $stockBeforeInvalidPost);
 
     // 15. Uitloggen
     $r = request('/index.php', ['csrf' => $csrfLisa, 'action' => 'logout'], $lisaCookie);
@@ -711,7 +784,8 @@ try {
         && (int) fetch_one("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")['n'] === 2
         && (int) fetch_one("SELECT COUNT(*) AS n FROM users WHERE role = 'seller'")['n'] === 0
         && (int) fetch_one('SELECT COUNT(*) AS n FROM cards')['n'] === 0
-        && (int) fetch_one('SELECT COUNT(*) AS n FROM invitations')['n'] === 0);
+        && (int) fetch_one('SELECT COUNT(*) AS n FROM invitations')['n'] === 0
+        && SettingsRepository::stock() === ['roos' => null, 'lolly' => null]);
 } catch (Throwable $e) {
     $failures[] = 'Onverwachte uitzondering: ' . $e->getMessage();
 }

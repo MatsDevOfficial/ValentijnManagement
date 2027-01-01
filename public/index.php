@@ -302,6 +302,21 @@ try {
                 flash('success', 'Prijzen en sluitingstijd opgeslagen.');
                 redirect($backTo);
 
+            case 'stock_save':
+                Auth::require_admin();
+                $backTo = 'index.php?view=finance';
+                $roseStock = $_POST['rose_stock'] ?? null;
+                $lollyStock = $_POST['lolly_stock'] ?? null;
+                if (!is_string($roseStock) || !is_string($lollyStock)) {
+                    throw new ValidationException('Vul voor beide producten een geldige voorraad in.');
+                }
+                SettingsRepository::save_stock(
+                    $roseStock,
+                    $lollyStock
+                );
+                flash('success', 'Voorraadstanden opgeslagen.');
+                redirect($backTo);
+
             case 'data_wipe':
                 Auth::require_admin();
                 $backTo = 'index.php?view=finance';
@@ -342,7 +357,10 @@ try {
 
     switch ($view) {
         case 'entry':
-            render_page('entry', 'Kaartje invoeren', $user, 'entry', ['old' => take_old()]);
+            render_page('entry', 'Kaartje invoeren', $user, 'entry', [
+                'old' => take_old(),
+                'stock' => SettingsRepository::stock(),
+            ]);
             break;
 
         case 'overview':
@@ -402,6 +420,7 @@ try {
             $user = Auth::require_admin();
             render_page('finance', 'Kas & actie-instellingen', $user, 'finance', [
                 'prices' => SettingsRepository::prices(),
+                'stock' => SettingsRepository::stock(),
                 'sellerTotals' => SettingsRepository::cash_by_seller((int) $user['id']),
                 'purchaseTotals' => SettingsRepository::purchase_totals((int) $user['id']),
                 'deadlineInput' => SettingsRepository::deadline_input(),

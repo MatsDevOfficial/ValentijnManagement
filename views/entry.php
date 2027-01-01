@@ -7,7 +7,15 @@ if (!defined('VALENTIJN_APP')) {
 }
 
 $old = $old ?? [];
+$stock = $stock ?? SettingsRepository::stock();
+$stockConfigured = SettingsRepository::stock_configured();
+$roseAvailable = ($stock['roos'] ?? 0) > 0;
+$lollyAvailable = ($stock['lolly'] ?? 0) > 0;
+$hasAvailableStock = $roseAvailable || $lollyAvailable;
 $product = $old['product'] ?? 'roos';
+if (($product === 'roos' && !$roseAvailable) || ($product === 'lolly' && !$lollyAvailable)) {
+    $product = $roseAvailable ? 'roos' : 'lolly';
+}
 $anonymous = (bool) ($old['anonymous'] ?? false);
 $prices = SettingsRepository::prices();
 $deadline = SettingsRepository::deadline();
@@ -24,6 +32,10 @@ $pricingConfigured = SettingsRepository::pricing_configured();
         </div>
     <?php elseif (!$pricingConfigured): ?>
         <div class="notice notice-closed">Een beheerder moet eerst de prijzen van rozen en lolly's instellen voordat je kaartjes kunt invoeren.</div>
+    <?php elseif (!$stockConfigured): ?>
+        <div class="notice notice-closed">Een beheerder moet eerst de voorraad van rozen en lolly's instellen voordat je kaartjes kunt invoeren.</div>
+    <?php elseif (!$hasAvailableStock): ?>
+        <div class="notice notice-closed">De voorraad is op. Een beheerder kan de voorraad aanpassen in het kasoverzicht.</div>
     <?php else: ?>
         <div class="price-strip">
             <span>Roos: <strong><?= $prices['roos'] > 0 ? e(SettingsRepository::money($prices['roos'])) : 'prijs niet ingesteld' ?></strong></span>
@@ -46,8 +58,8 @@ $pricingConfigured = SettingsRepository::pricing_configured();
 
         <fieldset class="product-field">
             <legend>Product</legend>
-            <label class="radio"><input type="radio" name="product" value="roos" <?= $product === 'roos' ? 'checked' : '' ?>> Roos</label>
-            <label class="radio"><input type="radio" name="product" value="lolly" <?= $product === 'lolly' ? 'checked' : '' ?>> Lolly</label>
+            <label class="radio"><input type="radio" name="product" value="roos" <?= $product === 'roos' ? 'checked' : '' ?> <?= $roseAvailable ? '' : 'disabled' ?>> Roos<?= $roseAvailable ? '' : ' (niet beschikbaar)' ?></label>
+            <label class="radio"><input type="radio" name="product" value="lolly" <?= $product === 'lolly' ? 'checked' : '' ?> <?= $lollyAvailable ? '' : 'disabled' ?>> Lolly<?= $lollyAvailable ? '' : ' (niet beschikbaar)' ?></label>
         </fieldset>
 
         <label>
@@ -75,6 +87,6 @@ $pricingConfigured = SettingsRepository::pricing_configured();
                       placeholder="De tekst van het kaartje, zonder afzender"><?= e($old['message'] ?? '') ?></textarea>
         </label>
 
-        <button class="btn primary" type="submit" <?= !SettingsRepository::orders_open() || !$pricingConfigured ? 'disabled' : '' ?>>Kaartje opslaan</button>
+        <button class="btn primary" type="submit" <?= !SettingsRepository::orders_open() || !$pricingConfigured || !$stockConfigured || !$hasAvailableStock ? 'disabled' : '' ?>>Kaartje opslaan</button>
     </form>
 </section>

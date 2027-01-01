@@ -93,6 +93,15 @@ databasebestanden en `app.secret` nooit in versiebeheer of de webroot.
 - Het kasoverzicht berekent bedragen met de huidige ingestelde productprijzen.
   De inkooplijst telt niet-tegengehouden kaartjes. Tegen­gehouden kaartjes tellen
   dus niet mee in de kas of in de inkooptotalen.
+- Beheerders stellen de beschikbare voorraad van rozen en lolly's in via
+  **Kas & actie-instellingen → Voorraad beheren**. Een nieuw kaartje boekt direct
+  één stuk af; tegenhouden en verwijderen boeken het terug, en vrijgeven boekt het
+  opnieuw af. Als een product op nul staat of de voorraad nog niet is ingesteld,
+  wordt de bestelling geweigerd. Alle voorraadwijzigingen gebeuren atomair met de
+  bijbehorende kaartwijziging.
+- Bij bestaande databases wordt geen voorraad uit oude kaartjes afgeleid. Stel na
+  installatie de actuele, fysiek beschikbare voorraad in; de voorraadinstelling is
+  bewust apart van prijs- en deadline-instellingen.
 - CSV-cellen die als spreadsheetformule kunnen worden geïnterpreteerd, worden veilig
   gemaakt bij export.
 - De knop **Actiegegevens wissen** verwijdert kaartjes, verkopers, uitnodigingen,

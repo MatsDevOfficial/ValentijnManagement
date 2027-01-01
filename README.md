@@ -24,6 +24,43 @@ en bestaande databases worden met behoud van hun records gemigreerd.
 4. Start voor lokaal gebruik de PHP-server: `php -S 127.0.0.1:8000 -t public`.
 5. Open `http://127.0.0.1:8000`.
 
+## Installeren op een Apache-server
+
+De installer ondersteunt Debian 12+ en Ubuntu 22.04+. Hij installeert Apache,
+PHP en de SQLite-/mbstring-extensies, haalt de `dev`-branch op, stelt een
+Apache-virtual host in en bewaart de database buiten de webroot in
+`/var/lib/valentijn/`. Op een nieuwe installatie vraagt hij interactief om de
+eerste beheerdersnaam en om een wachtwoord dat niet op het scherm verschijnt.
+
+Zorg bij HTTPS eerst dat de domeinnaam naar de server wijst en dat poort 80
+bereikbaar is. Laat daarna de installer desgewenst ook een Let's Encrypt-
+certificaat configureren:
+
+```sh
+sudo bash bin/install_apache.sh \
+  --domain actie.school.nl \
+  --https-email beheer@school.nl
+```
+
+Voor een bestaande installatie controleert de installer eerst of de Git-checkout
+geen lokale wijzigingen bevat. Alleen een schone checkout van dezelfde repository
+wordt bijgewerkt; bestaande niet-Git-mappen of lokale wijzigingen worden niet
+overschreven. De database en beheerdersaccounts blijven bij een update behouden.
+Veranderingen aan de Apache-site worden alleen toegepast op een sitebestand dat
+door deze installer zelf is aangemaakt.
+
+Een andere branch of applicatiemap kan expliciet worden gekozen:
+
+```sh
+sudo bash bin/install_apache.sh \
+  --branch dev \
+  --app-dir /opt/valentijn
+```
+
+Als het eerste beheerderaccount al via een andere installatie is aangemaakt, kan
+dezelfde opdracht opnieuw worden uitgevoerd voor een code-update; de installer
+maakt dan geen extra beheerder aan.
+
 Gebruik voor productie een HTTPS-webserver, houd PHP en het besturingssysteem
 actueel en maak versleutelde back-ups van de SQLite-database. Plaats de
 databasebestanden en `app.secret` nooit in versiebeheer of de webroot.

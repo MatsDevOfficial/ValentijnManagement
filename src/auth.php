@@ -15,7 +15,7 @@ final class Auth
             return null;
         }
         $user = UserRepository::find_by_id($id);
-        if ($user === null) {
+        if ($user === null || (int) $user['approved'] !== 1) {
             self::logout();
             return null;
         }

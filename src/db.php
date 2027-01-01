@@ -42,23 +42,62 @@ function db(): SQLite3
  */
 function migrate_schema(SQLite3 $db): void
 {
-    $columns = [];
-    $info = $db->query('PRAGMA table_info(cards)');
-    while (($row = $info->fetchArray(SQLITE3_ASSOC)) !== false) {
-        $columns[$row['name']] = true;
+    $userColumns = table_columns($db, 'users');
+    if (!isset($userColumns['approved'])) {
+        $db->exec('ALTER TABLE users ADD COLUMN approved INTEGER NOT NULL DEFAULT 1 CHECK (approved IN (0, 1))');
     }
-    $info->finalize();
+    if (!isset($userColumns['class_name'])) {
+        $db->exec("ALTER TABLE users ADD COLUMN class_name TEXT NOT NULL DEFAULT ''");
+    }
 
-    if (!isset($columns['anonymous'])) {
+    $cardColumns = table_columns($db, 'cards');
+    if (!isset($cardColumns['anonymous'])) {
         $db->exec('ALTER TABLE cards ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 0 CHECK (anonymous IN (0, 1))');
     }
-    if (!isset($columns['held_at'])) {
+    if (!isset($cardColumns['recipient_class'])) {
+        $db->exec("ALTER TABLE cards ADD COLUMN recipient_class TEXT NOT NULL DEFAULT ''");
+    }
+    if (!isset($cardColumns['held_at'])) {
         $db->exec('ALTER TABLE cards ADD COLUMN held_at TEXT');
     }
-    if (!isset($columns['held_by'])) {
+    if (!isset($cardColumns['held_by'])) {
         $db->exec('ALTER TABLE cards ADD COLUMN held_by INTEGER REFERENCES users(id)');
     }
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_users_approved ON users (approved, active)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_cards_held ON cards (held_at)');
+
+    if (function_exists('name_keys_for')) {
+        $users = $db->query('SELECT id, first_name, last_name FROM users');
+        $insert = $db->prepare('INSERT OR IGNORE INTO user_name_keys (user_id, name_key) VALUES (:id, :key)');
+        if (!$insert instanceof SQLite3Stmt) {
+            throw new RuntimeException('Naamindex kon niet worden voorbereid.');
+        }
+        while (($user = $users->fetchArray(SQLITE3_ASSOC)) !== false) {
+            foreach (name_keys_for((string) $user['first_name'], (string) $user['last_name']) as $key) {
+                $insert->reset();
+                $insert->bindValue(':id', (int) $user['id'], SQLITE3_INTEGER);
+                $insert->bindValue(':key', $key, SQLITE3_TEXT);
+                $insert->execute()->finalize();
+            }
+        }
+        $users->finalize();
+    }
+}
+
+/** @return array<string, bool> */
+function table_columns(SQLite3 $db, string $table): array
+{
+    $allowed = ['users', 'cards'];
+    if (!in_array($table, $allowed, true)) {
+        throw new InvalidArgumentException('Ongeldige tabelnaam voor schema-inspectie.');
+    }
+    $columns = [];
+    $info = $db->query('PRAGMA table_info(' . $table . ')');
+    while (($row = $info->fetchArray(SQLITE3_ASSOC)) !== false) {
+        $columns[(string) $row['name']] = true;
+    }
+    $info->finalize();
+    return $columns;
 }
 
 /**

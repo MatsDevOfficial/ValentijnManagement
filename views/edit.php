@@ -9,6 +9,7 @@ if (!defined('VALENTIJN_APP')) {
 $old = $old ?? [];
 $product = $old['product'] ?? $card['product'];
 $recipient = $old['recipient'] ?? $card['recipient'];
+$recipientClass = $old['recipient_class'] ?? $card['recipient_class'];
 $message = $old['message'] ?? $card['message'];
 $anonymous = array_key_exists('anonymous', $old) ? (bool) $old['anonymous'] : ((int) $card['anonymous'] === 1);
 ?>
@@ -33,13 +34,17 @@ $anonymous = array_key_exists('anonymous', $old) ? (bool) $old['anonymous'] : ((
 
         <fieldset class="product-field">
             <legend>Product</legend>
-            <label class="radio"><input type="radio" name="product" value="roos" <?= $product === 'roos' ? 'checked' : '' ?>> 🌹 Roos</label>
-            <label class="radio"><input type="radio" name="product" value="lolly" <?= $product === 'lolly' ? 'checked' : '' ?>> 🍭 Lolly</label>
+            <label class="radio"><input type="radio" name="product" value="roos" <?= $product === 'roos' ? 'checked' : '' ?>> Roos</label>
+            <label class="radio"><input type="radio" name="product" value="lolly" <?= $product === 'lolly' ? 'checked' : '' ?>> Lolly</label>
         </fieldset>
 
         <label>
             Aan (ontvanger)
             <input type="text" name="recipient" required maxlength="100" value="<?= e($recipient) ?>">
+        </label>
+        <label>
+            Klas van de ontvanger <span class="muted">(optioneel)</span>
+            <input type="text" name="recipient_class" maxlength="60" value="<?= e($recipientClass) ?>">
         </label>
         <label class="anon-check">
             <input type="checkbox" name="anonymous" value="1" <?= $anonymous ? 'checked' : '' ?>>

@@ -65,7 +65,7 @@ $statusParam = $status === 'held' ? 'all' : $status;
                         <li class="card-row <?= $done ? 'is-done' : '' ?> <?= $held ? 'is-held' : '' ?>">
                             <div class="card-main">
                                 <span class="pill <?= $card['product'] === 'roos' ? 'pill-roos' : 'pill-lolly' ?>">
-                                    <?= $card['product'] === 'roos' ? '🌹 Roos' : '🍭 Lolly' ?>
+                                    <?= $card['product'] === 'roos' ? 'Roos' : 'Lolly' ?>
                                 </span>
                                 <?php if ((int) $card['anonymous'] === 1): ?>
                                     <span class="pill pill-anon">Anoniem</span>
@@ -77,6 +77,9 @@ $statusParam = $status === 'held' ? 'all' : $status;
                                     <p class="message"><?= nl2br(e($card['message'])) ?></p>
                                 <?php else: ?>
                                     <p class="message muted">Geen bericht</p>
+                                <?php endif; ?>
+                                <?php if ($card['recipient_class'] !== ''): ?>
+                                    <p class="meta">Klas: <?= e($card['recipient_class']) ?></p>
                                 <?php endif; ?>
                                 <p class="meta">
                                     Ingevoerd op <?= e($card['entered_at']) ?> UTC

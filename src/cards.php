@@ -24,7 +24,7 @@ final class CardRepository
 
     private static function select_columns(): string
     {
-        return 'c.id, c.product, c.recipient, c.recipient_key, c.message, c.anonymous,
+        return 'c.id, c.product, c.recipient, c.recipient_class, c.recipient_key, c.message, c.anonymous,
                 c.entered_at, c.delivered_at, c.held_at,
                 u.first_name || \' \' || u.last_name AS delivered_by_name,
                 h.first_name || \' \' || h.last_name AS held_by_name';
@@ -46,11 +46,17 @@ final class CardRepository
         return $row !== null;
     }
 
-    /** @return array{0:string,1:string,2:string,3:string} [product, recipient, recipient_key, message] */
-    private static function validate_fields(string $product, string $recipient, string $message): array
+    /** @return array{0:string,1:string,2:string,3:string,4:string} */
+    private static function validate_fields(
+        string $product,
+        string $recipient,
+        string $recipientClass,
+        string $message
+    ): array
     {
         $product = trim($product);
         $recipient = trim($recipient);
+        $recipientClass = trim($recipientClass);
         $message = trim($message);
 
         if (!in_array($product, ['roos', 'lolly'], true)) {
@@ -59,6 +65,9 @@ final class CardRepository
         if ($recipient === '' || mb_strlen($recipient, 'UTF-8') > 100) {
             throw new ValidationException('Vul de ontvanger in (maximaal 100 tekens).');
         }
+        if (mb_strlen($recipientClass, 'UTF-8') > 60) {
+            throw new ValidationException('De klas mag maximaal 60 tekens bevatten.');
+        }
         if (mb_strlen($message, 'UTF-8') > 500) {
             throw new ValidationException('Het bericht mag maximaal 500 tekens bevatten.');
         }
@@ -66,7 +75,7 @@ final class CardRepository
         if ($recipientKey === '') {
             throw new ValidationException('De ontvanger bevat geen bruikbare naam.');
         }
-        return [$product, $recipient, $recipientKey, $message];
+        return [$product, $recipient, $recipientKey, $recipientClass, $message];
     }
 
     /**
@@ -80,34 +89,57 @@ final class CardRepository
         string $recipient,
         string $sender,
         string $message,
-        bool $anonymous = false
+        bool $anonymous = false,
+        string $recipientClass = ''
     ): int {
-        [$product, $recipient, $recipientKey, $message] = self::validate_fields($product, $recipient, $message);
-
-        if (!$anonymous) {
-            $sender = trim($sender);
-            if ($sender === '' || mb_strlen($sender, 'UTF-8') > 100) {
-                throw new ValidationException('Vul de afzender in of kies "Anoniem".');
+        return transaction(static function () use (
+            $userId,
+            $product,
+            $recipient,
+            $sender,
+            $message,
+            $anonymous,
+            $recipientClass
+        ): int {
+            if (!SettingsRepository::orders_open()) {
+                throw new ValidationException('De sluitingstijd is verstreken. Er kunnen geen nieuwe bestellingen meer worden ingevoerd.');
             }
-        }
-        if (self::is_self_recipient($userId, $recipientKey)) {
-            throw new ValidationException('Dit kaartje is aan jezelf gericht en mag niet door jou worden ingevoerd.');
-        }
+            if (!SettingsRepository::pricing_configured()) {
+                throw new ValidationException('Een beheerder moet eerst de prijzen van rozen en lolly\'s instellen.');
+            }
+            if (!SettingsRepository::stock_configured()) {
+                throw new ValidationException('Een beheerder moet eerst de voorraad van rozen en lolly\'s instellen.');
+            }
+            [$product, $recipient, $recipientKey, $recipientClass, $message] =
+                self::validate_fields($product, $recipient, $recipientClass, $message);
 
-        query(
-            'INSERT INTO cards (product, recipient, recipient_key, message, anonymous, entered_by, entered_at)
-             VALUES (:product, :recipient, :recipient_key, :message, :anonymous, :entered_by, :now)',
-            [
-                ':product' => $product,
-                ':recipient' => $recipient,
-                ':recipient_key' => $recipientKey,
-                ':message' => $message,
-                ':anonymous' => $anonymous ? 1 : 0,
-                ':entered_by' => $userId,
-                ':now' => gmdate('Y-m-d H:i:s'),
-            ]
-        );
-        return (int) db()->lastInsertRowID();
+            if (!$anonymous) {
+                $sender = trim($sender);
+                if ($sender === '' || mb_strlen($sender, 'UTF-8') > 100) {
+                    throw new ValidationException('Vul de afzender in of kies "Anoniem".');
+                }
+            }
+            if (self::is_self_recipient($userId, $recipientKey)) {
+                throw new ValidationException('Dit kaartje is aan jezelf gericht en mag niet door jou worden ingevoerd.');
+            }
+
+            SettingsRepository::adjust_stock($product, -1);
+            query(
+                'INSERT INTO cards (product, recipient, recipient_class, recipient_key, message, anonymous, entered_by, entered_at)
+                 VALUES (:product, :recipient, :recipient_class, :recipient_key, :message, :anonymous, :entered_by, :now)',
+                [
+                    ':product' => $product,
+                    ':recipient' => $recipient,
+                    ':recipient_class' => $recipientClass,
+                    ':recipient_key' => $recipientKey,
+                    ':message' => $message,
+                    ':anonymous' => $anonymous ? 1 : 0,
+                    ':entered_by' => $userId,
+                    ':now' => gmdate('Y-m-d H:i:s'),
+                ]
+            );
+            return (int) db()->lastInsertRowID();
+        });
     }
 
     public static function visible_cards(int $viewerId, string $status = 'all', string $search = ''): array
@@ -139,6 +171,30 @@ final class CardRepository
                 ORDER BY c.recipient_key ASC, c.entered_at ASC, c.id ASC';
 
         return fetch_all($sql, $params);
+    }
+
+    public static function visible_cards_by_class(int $viewerId, string $className): array
+    {
+        return fetch_all(
+            'SELECT ' . self::select_columns() . '
+             ' . self::joins() . '
+             WHERE ' . self::visibility_clause() . '
+               AND c.held_at IS NULL AND c.recipient_class = :class_name
+             ORDER BY c.recipient_key ASC, c.entered_at ASC, c.id ASC',
+            [':viewer_id' => $viewerId, ':class_name' => $className]
+        );
+    }
+
+    public static function class_names(int $viewerId): array
+    {
+        $rows = fetch_all(
+            'SELECT DISTINCT c.recipient_class
+             FROM cards c
+             WHERE ' . self::visibility_clause() . ' AND c.held_at IS NULL
+             ORDER BY c.recipient_class COLLATE NOCASE',
+            [':viewer_id' => $viewerId]
+        );
+        return array_map(static fn(array $row): string => (string) $row['recipient_class'], $rows);
     }
 
     public static function find_visible(int $viewerId, int $cardId): ?array
@@ -182,55 +238,94 @@ final class CardRepository
         int $cardId,
         string $product,
         string $recipient,
+        string $recipientClass,
         string $message,
         bool $anonymous
     ): bool {
-        [$product, $recipient, $recipientKey, $message] = self::validate_fields($product, $recipient, $message);
-        if (self::is_self_recipient($viewerId, $recipientKey)) {
-            throw new ValidationException('Een kaartje kan niet aan jezelf gericht zijn.');
-        }
+        [$product, $recipient, $recipientKey, $recipientClass, $message] =
+            self::validate_fields($product, $recipient, $recipientClass, $message);
+        return transaction(static function () use (
+            $viewerId,
+            $cardId,
+            $product,
+            $recipient,
+            $recipientKey,
+            $recipientClass,
+            $message,
+            $anonymous
+        ): bool {
+            if (self::is_self_recipient($viewerId, $recipientKey)) {
+                throw new ValidationException('Een kaartje kan niet aan jezelf gericht zijn.');
+            }
+            $card = self::find_visible($viewerId, $cardId);
+            if ($card === null) {
+                return false;
+            }
+            if ($card['held_at'] === null && $card['product'] !== $product) {
+                SettingsRepository::adjust_stock((string) $card['product'], 1);
+                SettingsRepository::adjust_stock($product, -1);
+            }
 
-        query(
-            'UPDATE cards
-             SET product = :product, recipient = :recipient, recipient_key = :recipient_key,
-                 message = :message, anonymous = :anonymous
-             WHERE id = :id AND ' . self::visibility_clause('cards'),
-            [
-                ':product' => $product,
-                ':recipient' => $recipient,
-                ':recipient_key' => $recipientKey,
-                ':message' => $message,
-                ':anonymous' => $anonymous ? 1 : 0,
-                ':id' => $cardId,
-                ':viewer_id' => $viewerId,
-            ]
-        );
-        return db()->changes() > 0;
+            query(
+                'UPDATE cards
+                 SET product = :product, recipient = :recipient, recipient_class = :recipient_class,
+                     recipient_key = :recipient_key,
+                     message = :message, anonymous = :anonymous
+                 WHERE id = :id AND ' . self::visibility_clause('cards'),
+                [
+                    ':product' => $product,
+                    ':recipient' => $recipient,
+                    ':recipient_class' => $recipientClass,
+                    ':recipient_key' => $recipientKey,
+                    ':message' => $message,
+                    ':anonymous' => $anonymous ? 1 : 0,
+                    ':id' => $cardId,
+                    ':viewer_id' => $viewerId,
+                ]
+            );
+            return db()->changes() > 0;
+        });
     }
 
     public static function delete(int $viewerId, int $cardId): bool
     {
-        query(
-            'DELETE FROM cards WHERE id = :id AND ' . self::visibility_clause('cards'),
-            [':id' => $cardId, ':viewer_id' => $viewerId]
-        );
-        return db()->changes() > 0;
+        return transaction(static function () use ($viewerId, $cardId): bool {
+            $card = self::find_visible($viewerId, $cardId);
+            if ($card === null) {
+                return false;
+            }
+            if ($card['held_at'] === null) {
+                SettingsRepository::adjust_stock((string) $card['product'], 1);
+            }
+            query(
+                'DELETE FROM cards WHERE id = :id AND ' . self::visibility_clause('cards'),
+                [':id' => $cardId, ':viewer_id' => $viewerId]
+            );
+            return db()->changes() > 0;
+        });
     }
 
     /** Houd een kaartje tegen of geef het vrij; tegengehouden kaartjes zijn niet bezorgbaar. */
     public static function set_hold(int $viewerId, int $cardId, bool $held): bool
     {
-        $sql = 'UPDATE cards
-                SET held_at = :held_at,
-                    held_by = :held_by' . ($held ? ', delivered_at = NULL, delivered_by = NULL' : '') . '
-                WHERE id = :id AND ' . self::visibility_clause('cards');
-        query($sql, [
-            ':held_at' => $held ? gmdate('Y-m-d H:i:s') : null,
-            ':held_by' => $held ? $viewerId : null,
-            ':id' => $cardId,
-            ':viewer_id' => $viewerId,
-        ]);
-        return db()->changes() > 0;
+        return transaction(static function () use ($viewerId, $cardId, $held): bool {
+            $card = self::find_visible($viewerId, $cardId);
+            if ($card === null || (($card['held_at'] !== null) === $held)) {
+                return false;
+            }
+            SettingsRepository::adjust_stock((string) $card['product'], $held ? 1 : -1);
+            $sql = 'UPDATE cards
+                    SET held_at = :held_at,
+                        held_by = :held_by' . ($held ? ', delivered_at = NULL, delivered_by = NULL' : '') . '
+                    WHERE id = :id AND ' . self::visibility_clause('cards');
+            query($sql, [
+                ':held_at' => $held ? gmdate('Y-m-d H:i:s') : null,
+                ':held_by' => $held ? $viewerId : null,
+                ':id' => $cardId,
+                ':viewer_id' => $viewerId,
+            ]);
+            return db()->changes() > 0;
+        });
     }
 
     /** Zet een kaartje op bezorgd of onbezorgd, mits zichtbaar en niet tegengehouden. */

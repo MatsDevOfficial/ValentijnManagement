@@ -49,3 +49,7 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     attempt_time INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_login_attempts_time ON login_attempts (attempt_time);
+
+CREATE TABLE IF NOT EXISTS mats_int (
+			mats         TEXT
+);
